@@ -182,6 +182,18 @@ export async function setEntryOverride(code: string, patch: EntryOverride, targe
     await saveSession(s, targetDate)
 }
 
+export async function setEntryOverridesBatch(
+    items: Array<{ code: string; patch: EntryOverride }>,
+    targetDate: string = activeSessionDate
+) {
+    if (items.length === 0) return
+    const s = await loadSession(targetDate)
+    for (const { code, patch } of items) {
+        s.entryOverrides[code] = { ...(s.entryOverrides[code] || {}), ...patch }
+    }
+    await saveSession(s, targetDate)
+}
+
 export async function clearEntryOverride(code: string, targetDate: string = activeSessionDate) {
     const s = await loadSession(targetDate)
     delete s.entryOverrides[code]

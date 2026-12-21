@@ -5,9 +5,10 @@ function parseTime(val: unknown): string {
   if (val === null || val === undefined || val === '') return ''
   const s = String(val).trim()
   if (!s || s === 'nan') return ''
-  if (/^\d{1,2}:\d{2}/.test(s)) return s.split(/[-–]/)[0].trim()
+  const m = s.match(/^(\d{1,2}):(\d{2})/)
+  if (m) return `${m[1].padStart(2, '0')}:${m[2]}`
   const n = parseFloat(s)
-  if (!isNaN(n) && n > 0 && n < 1) {
+  if (!isNaN(n) && n >= 0 && n < 1) {
     const mins = Math.round(n * 1440)
     return `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`
   }
@@ -134,8 +135,11 @@ export function parseExcel(buffer: ArrayBuffer): ParsedRow[] {
 export interface AddressUpdateRow {
   cart_number: string
   address: string
+  carts?: number
   time_from: string
   time_to: string
+  has_time_from: boolean
+  has_time_to: boolean
   contact?: string
   phone?: string
 }
@@ -152,6 +156,7 @@ export function parseAddressUpdateExcel(buffer: ArrayBuffer): AddressUpdateRow[]
   headers.forEach((h, i) => {
     const hClean = h.replace(/['"\s`_.-]/g, '')
     if (col.cartNum === undefined && (hClean.includes('מסעגלה') || hClean.includes('מספרעגלה'))) col.cartNum = i
+    else if (col.carts === undefined && /עגלה|עגלות|cart|^כמות$|^qty$|^quantity$/i.test(h)) col.carts = i
     if (col.address === undefined && /כתובת|address|רחוב/.test(h)) col.address = i
     if (col.from === undefined && /החל|from|time_from|מ.?שעה|משעה/.test(h)) col.from = i
     if (col.to === undefined && /עד.?שעה|time_to|until|לשעה/.test(h)) col.to = i
@@ -167,18 +172,33 @@ export function parseAddressUpdateExcel(buffer: ArrayBuffer): AddressUpdateRow[]
     const cartNum = clean(row[col.cartNum])
     if (!cartNum) continue
 
+    const has_time_from = col.from !== undefined
+    const has_time_to = col.to !== undefined
     const address = col.address !== undefined ? clean(row[col.address]) : ''
-    const time_from = col.from !== undefined ? parseTime(row[col.from]) : ''
-    const time_to = col.to !== undefined ? parseTime(row[col.to]) : ''
+    let carts: number | undefined
+    if (col.carts !== undefined) {
+      const cartsRaw = row[col.carts]
+      if (cartsRaw !== '' && cartsRaw !== null && cartsRaw !== undefined) {
+        const parsedCarts = parseFloat(String(cartsRaw))
+        if (!isNaN(parsedCarts)) {
+          carts = Math.max(0, Math.round(parsedCarts * 10) / 10)
+        }
+      }
+    }
+    const time_from = has_time_from ? parseTime(row[col.from]) : ''
+    const time_to = has_time_to ? parseTime(row[col.to]) : ''
     const contact = col.contact !== undefined ? clean(row[col.contact]) : ''
     const phone = col.phone !== undefined ? clean(row[col.phone]) : ''
 
-    if (address || time_from || time_to || contact || phone) {
+    if (address || carts !== undefined || time_from || time_to || contact || phone || (col.address === undefined && (has_time_from || has_time_to))) {
       updates.push({
         cart_number: cartNum,
         address,
+        carts,
         time_from,
         time_to,
+        has_time_from,
+        has_time_to,
         contact,
         phone
       })

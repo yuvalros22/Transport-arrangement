@@ -4,7 +4,7 @@ import type { ReviewEntry, CustomerAddress, Stop } from '@/types'
 import { findCustomer } from '@/lib/customerDb'
 import {
     getManualEntries, upsertManualEntry, removeManualEntry,
-    getEntryOverrides, setEntryOverride,
+    getEntryOverrides, setEntryOverride, setEntryOverridesBatch,
     cancelEntry, restoreEntry, getCancelledCodes,
     getActiveSessionDate, formatDateHeDisplay, formatDayOfWeekHe,
 } from '@/lib/sessionStore'
@@ -62,15 +62,15 @@ async function buildEntries(rows: ParsedRow[]): Promise<ReviewEntry[]> {
         return {
             code: dbCodeKey, // Use the composite key as the unique entry code
             name: row.name,
-            carts: row.carts,
+            carts: override?.carts !== undefined ? override.carts : row.carts,
             trays: row.trays,
             carriers: row.carriers,
             boxes: row.boxes,
             packages_h: row.packages_h,
             cart_number: row.cart_number,
-            time_from: override?.time_from || row.time_from || customer?.time_from || '',
-            time_to: override?.time_to || row.time_to || customer?.time_to || '',
-            notes: override?.notes || row.notes || customer?.notes || '',
+            time_from: override?.time_from !== undefined ? override.time_from : (row.time_from || customer?.time_from || ''),
+            time_to: override?.time_to !== undefined ? override.time_to : (row.time_to || customer?.time_to || ''),
+            notes: override?.notes !== undefined ? override.notes : (row.notes || customer?.notes || ''),
             lat, lng, address_text, address_label,
             isKnown: !!customer,
             needsAddress: lat === null,
@@ -476,9 +476,10 @@ interface Props {
     onBuildRoutes: (stops: Stop[], numTrucks: number) => void
     numTrucks: number
     setNumTrucks: (n: number) => void
+    hasExistingRoutes?: boolean
 }
 
-export function ReviewScreen({ rows, onCancel, onBuildRoutes, numTrucks, setNumTrucks }: Props) {
+export function ReviewScreen({ rows, onCancel, onBuildRoutes, numTrucks, setNumTrucks, hasExistingRoutes }: Props) {
     console.log('ReviewScreen component rendered with rows prop:', rows)
     const [entries, setEntries] = useState<ReviewEntry[]>([])
     const [pickerFor, setPickerFor] = useState<ReviewEntry | null>(null)
@@ -644,8 +645,9 @@ export function ReviewScreen({ rows, onCancel, onBuildRoutes, numTrucks, setNumT
                         entry.address_text = update.address
                         addressesToGeocode.add(update.address)
                     }
-                    if (update.time_from) entry.time_from = update.time_from
-                    if (update.time_to) entry.time_to = update.time_to
+                    if (update.carts !== undefined) entry.carts = update.carts
+                    if (update.has_time_from) entry.time_from = update.time_from ?? ''
+                    if (update.has_time_to) entry.time_to = update.time_to ?? ''
                     
                     let extraNotes = []
                     if (update.contact) extraNotes.push(`איש קשר: ${update.contact}`)
@@ -680,17 +682,25 @@ export function ReviewScreen({ rows, onCancel, onBuildRoutes, numTrucks, setNumT
                 }
             }
 
-            // Save overrides and update state
+            // Save overrides and update state in a single batch
+            await setEntryOverridesBatch(
+                nextEntries.map(entry => ({
+                    code: entry.code,
+                    patch: {
+                        lat: entry.lat,
+                        lng: entry.lng,
+                        address_text: entry.address_text,
+                        carts: Number(entry.carts) || 0,
+                        time_from: entry.time_from,
+                        time_to: entry.time_to,
+                        notes: entry.notes
+                    }
+                }))
+            )
             for (const entry of nextEntries) {
-                // Save even if lat/lng are null, so the address text is preserved!
-                await setEntryOverride(entry.code, {
-                    lat: entry.lat,
-                    lng: entry.lng,
-                    address_text: entry.address_text,
-                    time_from: entry.time_from,
-                    time_to: entry.time_to,
-                    notes: entry.notes
-                })
+                if (entry.isManual) {
+                    await upsertManualEntry(entry)
+                }
             }
             
             setEntries(nextEntries)
@@ -823,9 +833,13 @@ export function ReviewScreen({ rows, onCancel, onBuildRoutes, numTrucks, setNumT
                                 onClick={handleBuild}
                                 title={missingAddress.length > 0 ? 'חלק מהלקוחות חסרי כתובת ולא יכללו במסלול' : ''}
                             >
-                                {missingAddress.length > 0
-                                    ? `🚛 סדר קווים (${withAddress.length} לקוחות)`
-                                    : '🚛 סדר קווים'}
+                                {hasExistingRoutes
+                                    ? (missingAddress.length > 0
+                                        ? `✅ אישור (${withAddress.length} לקוחות)`
+                                        : '✅ אישור')
+                                    : (missingAddress.length > 0
+                                        ? `🚛 סדר קווים (${withAddress.length} לקוחות)`
+                                        : '🚛 סדר קווים')}
                             </button>
                         </div>
                     </div>

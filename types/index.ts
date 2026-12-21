@@ -22,6 +22,7 @@ export interface Stop {
 export interface RouteStop extends Stop {
   order: number
   time_window: string
+  isNewFromMerge?: boolean
 }
 
 export interface Route {

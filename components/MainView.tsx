@@ -65,6 +65,7 @@ function ColumnsView({
         return (
           <div
             key={route.id}
+            id={`col-route-${route.id}`}
             draggable={!readOnly}
             onDragStart={e => { if (readOnly) return; e.stopPropagation(); onDragStart('route', route.id, routeIdx) }}
             onDragOver={e => { if (readOnly) return; onDragOver(e, 'route', route.id, routeIdx) }}
@@ -106,6 +107,11 @@ function ColumnsView({
                   style={{ background: route.color + '25', color: route.color }}>
                   {route.direction}
                 </span>
+                {route.stops.some(s => s.isNewFromMerge) && (
+                  <span className="text-[10px] font-black px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shrink-0">
+                    🆕 +{route.stops.filter(s => s.isNewFromMerge).length}
+                  </span>
+                )}
                 {!readOnly && route.stops.length === 0 && (!route.pickups || route.pickups.length === 0) && (
                   <button onClick={() => onDeleteRoute(route.id)} className="text-red-400/70 hover:text-red-400 transition-colors text-xs px-1" title="מחק קו ריק">✕</button>
                 )}
@@ -191,7 +197,14 @@ function ColumnsView({
                           {s.cart_number || ''}
                         </div>
                         <div className="flex-1 min-w-0">
-                          <div className="font-bold text-[11px] truncate text-slate-200">{s.name}</div>
+                          <div className="font-bold text-[11px] truncate text-slate-200 flex items-center gap-1">
+                            {s.isNewFromMerge && (
+                              <span className="px-1.5 py-0.2 rounded-full text-[9px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shrink-0">
+                                🆕 חדש
+                              </span>
+                            )}
+                            <span className="truncate">{s.name}</span>
+                          </div>
                           <div className="text-[10px] text-slate-500 truncate mt-0.5">{s.address}</div>
                           {/* Badges */}
                           <div className="flex gap-1 mt-1 flex-wrap">
@@ -348,17 +361,20 @@ function calcKm(stops: RouteStop[]) {
 // ─── Smart merge: keep existing layout, update quantities ─────────────────────
 const MAX_CARTS_LIMIT = 18
 
+type MergeAddedItem = { name: string; cart_number?: string; routeId: number; routeName: string }
+
 function mergeIntoExistingRoutes(
   existing: RoutesResult,
   newStops: any[],
-): { routes: Route[]; warnings: string[]; unassigned: any[] } {
+): { routes: Route[]; warnings: string[]; unassigned: any[]; added: MergeAddedItem[] } {
   const routes: Route[] = existing.routes.map(r => ({
     ...r,
-    stops: r.stops.map(s => ({ ...s })),
+    stops: r.stops.map(s => ({ ...s, isNewFromMerge: false })),
     pickups: [...r.pickups],
   }))
   const warnings: string[] = []
   const unassigned: any[] = []
+  const added: MergeAddedItem[] = []
 
   const matchedStops = new Set<string>()
 
@@ -400,8 +416,8 @@ function mergeIntoExistingRoutes(
     if (foundRoute && foundIndex !== -1) {
       matchedStops.add(`${foundRoute.id}-${foundIndex}`)
       const oldStop = foundRoute.stops[foundIndex]
-      const merged_time_from = ns.time_from || oldStop.time_from || ''
-      const merged_time_to = ns.time_to || oldStop.time_to || ''
+      const merged_time_from = ns.time_from !== undefined ? ns.time_from : (oldStop.time_from || '')
+      const merged_time_to = ns.time_to !== undefined ? ns.time_to : (oldStop.time_to || '')
       const tw = merged_time_from && merged_time_to ? `${merged_time_from}–${merged_time_to}`
         : merged_time_from ? `מ-${merged_time_from}` : merged_time_to ? `עד ${merged_time_to}` : ''
 
@@ -437,7 +453,14 @@ function mergeIntoExistingRoutes(
           bestRoute.stops.push({
             ...ns, address: ns.address || '',
             order: bestRoute.stops.length + 1, time_window: tw,
+            isNewFromMerge: true,
           } as RouteStop)
+          added.push({
+            name: ns.name,
+            cart_number: ns.cart_number,
+            routeId: bestRoute.id,
+            routeName: bestRoute.name,
+          })
         } else {
           unassigned.push({ ...ns, _reason: 'אין קו עם קיבולת פנויה' })
         }
@@ -455,7 +478,7 @@ function mergeIntoExistingRoutes(
     route.stops.forEach((s, i) => { s.order = i + 1 })
     route.distance_km = calcKm(route.stops)
   }
-  return { routes, warnings, unassigned }
+  return { routes, warnings, unassigned, added }
 }
 
 // ─── Drag state types ─────────────────────────────────────────────────────────
@@ -590,6 +613,72 @@ function MergeDialog({
   )
 }
 
+function ConfirmRerouteDialog({
+  onConfirm,
+  onCancel,
+}: {
+  onConfirm: () => void
+  onCancel: () => void
+}) {
+  const [confirmText, setConfirmText] = useState('')
+  const isMatch = confirmText.trim() === 'אישור'
+
+  return (
+    <div className="fixed inset-0 z-[9200] flex items-center justify-center"
+      style={{ background: 'rgba(0,0,0,.78)', backdropFilter: 'blur(6px)' }}>
+      <div className="rounded-2xl shadow-2xl overflow-hidden"
+        style={{ width: 440, maxWidth: '95vw', background: '#0a1525', border: '1px solid #1e2d45' }} dir="rtl">
+        <div className="px-6 pt-6 pb-4 text-center">
+          <div className="text-5xl mb-3">🔄</div>
+          <div className="font-black text-xl text-slate-100 mb-1">סידור קווים מחדש</div>
+          <div className="text-sm text-slate-400 leading-relaxed mb-4">
+            פעולה זו תסדר את כל הקווים מחדש אוטומטית ותדרוס את כל השינויים הידניים שביצעת בסידור העבודה.
+          </div>
+          <div className="text-xs text-amber-300 font-semibold mb-2">
+            כדי להמשיך, הקלד את המילה <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 font-black">אישור</span>:
+          </div>
+          <input
+            type="text"
+            autoFocus
+            value={confirmText}
+            onChange={e => setConfirmText(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && isMatch) onConfirm()
+              if (e.key === 'Escape') onCancel()
+            }}
+            placeholder='הקלד "אישור"...'
+            className="input w-full text-center font-bold"
+          />
+        </div>
+        <div className="flex gap-3 px-6 pb-6">
+          <button
+            onClick={onCancel}
+            className="btn-ghost flex-1 justify-center"
+          >
+            ביטול
+          </button>
+          <button
+            onClick={onConfirm}
+            disabled={!isMatch}
+            className={`flex-1 rounded-xl border-2 p-2.5 text-center font-bold text-sm transition-all ${
+              isMatch
+                ? 'hover:scale-[1.02] active:scale-[.98] cursor-pointer'
+                : 'opacity-40 cursor-not-allowed'
+            }`}
+            style={{
+              borderColor: isMatch ? '#3b82f680' : '#334155',
+              background: isMatch ? 'linear-gradient(135deg,#3b82f630,#3b82f615)' : '#1e293b',
+              color: isMatch ? '#60a5fa' : '#64748b',
+            }}
+          >
+            אשר וסדר מחדש
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 // ── Confirm clearing/resetting date's arrangement dialog ──
 function ConfirmClearDialog({
   dateLabel,
@@ -694,7 +783,9 @@ function RouteCard({
         <div className="flex gap-1.5 flex-wrap justify-end">
           {(() => {
             const pCarts = route.pickups?.reduce((a, p) => a + (p.carts !== undefined && p.carts !== '' ? Number(p.carts) : 1), 0) || 0
+            const newCount = route.stops.filter(s => s.isNewFromMerge).length
             return [
+              ...(newCount > 0 ? [[`🆕 +${newCount} חדש`, '#10b981']] : []),
               [`${route.stops.length} עצירות`, route.color],
               [`🛒 ${route.total_carts} עגלות לחלוקה`, '#fbbf24'],
               ...(pCarts > 0 ? [[`↩ ${pCarts} עגלות לאיסוף`, '#a78bfa']] : []),
@@ -769,7 +860,14 @@ function RouteCard({
                   </div>
 
                   <div className="flex-1 min-w-0 text-xs">
-                    <div className="font-semibold truncate">{s.name}</div>
+                    <div className="font-semibold truncate flex items-center gap-1.5">
+                      {s.isNewFromMerge && (
+                        <span className="px-1.5 py-0.5 rounded-full text-[9px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shrink-0">
+                          🆕 חדש
+                        </span>
+                      )}
+                      <span className="truncate">{s.name}</span>
+                    </div>
                     <div className="text-slate-500 truncate mt-0.5">{s.address}</div>
                     <div className="flex gap-1.5 mt-1 flex-wrap">
                       {Number(s.carts) > 0 && (
@@ -912,6 +1010,26 @@ export function MainView() {
   const [unlockedDates, setUnlockedDates] = useState<Set<string>>(() => new Set())
   const [isLoadingDate, setIsLoadingDate] = useState(true)
   const [showClearConfirm, setShowClearConfirm] = useState(false)
+  const [showRerouteConfirm, setShowRerouteConfirm] = useState(false)
+  const [isDestructiveLocked, setIsDestructiveLocked] = useState(false)
+
+  useEffect(() => {
+    try {
+      setIsDestructiveLocked(localStorage.getItem(`transport_locked_${selectedDate}`) === '1')
+    } catch {
+      setIsDestructiveLocked(false)
+    }
+  }, [selectedDate])
+
+  const toggleDestructiveLock = useCallback(() => {
+    setIsDestructiveLocked(prev => {
+      const next = !prev
+      try {
+        localStorage.setItem(`transport_locked_${selectedDate}`, next ? '1' : '0')
+      } catch {}
+      return next
+    })
+  }, [selectedDate])
 
   const [result, setResult] = useState<RoutesResult | null>(null)
   const [reviewRows, setReviewRows] = useState<any[] | null>(null)  // parsed Excel rows
@@ -934,6 +1052,21 @@ export function MainView() {
   const [showMergeDialog, setShowMergeDialog] = useState(false)
   const [mergeWarnings, setMergeWarnings] = useState<string[]>([])
   const [mergeUnassigned, setMergeUnassigned] = useState<any[]>([])
+  const [mergeAdded, setMergeAdded] = useState<MergeAddedItem[]>([])
+
+  const clearNewMergeBadges = useCallback(() => {
+    setMergeAdded([])
+    setResult(prev => {
+      if (!prev) return prev
+      return {
+        ...prev,
+        routes: prev.routes.map(r => ({
+          ...r,
+          stops: r.stops.map(s => s.isNewFromMerge ? { ...s, isNewFromMerge: false } : s),
+        })),
+      }
+    })
+  }, [])
   // ref keeps result accessible inside callbacks without re-creating them
   const resultRef = useRef<RoutesResult | null>(null)
   useEffect(() => { resultRef.current = result }, [result])
@@ -1040,6 +1173,7 @@ export function MainView() {
       setReviewRows(null)
       setMergeWarnings([])
       setMergeUnassigned([])
+      setMergeAdded([])
     } catch (e: any) {
       setError(e.message || 'שגיאה במחיקת הסידור')
     } finally {
@@ -1169,6 +1303,7 @@ export function MainView() {
       setNumTrucks(trucks)
       setMergeWarnings([])
       setMergeUnassigned([])
+      setMergeAdded([])
     } catch (e: any) {
       setError(e.message)
     } finally {
@@ -1176,12 +1311,21 @@ export function MainView() {
     }
   }, [selectedDate])
 
-  // ── If existing result → offer merge dialog; otherwise build fresh ──────────────
+  // ── If existing result → merge updates directly; otherwise build fresh ─────────
   const handleSubmitStops = useCallback(async (stops: any[], trucks: number) => {
-    if (resultRef.current) {
-      setPendingStops(stops)
-      setPendingTrucks(trucks)
-      setShowMergeDialog(true)
+    const existing = resultRef.current
+    if (existing) {
+      const { routes, warnings, unassigned, added } = mergeIntoExistingRoutes(existing, stops)
+      setResult({
+        ...existing,
+        routes,
+        total_carts: Math.round(routes.reduce((a, r) => a + r.total_carts, 0) * 10) / 10,
+        total_customers: routes.reduce((a, r) => a + r.stops.length, 0),
+      })
+      setReviewRows(null)
+      setMergeWarnings(warnings)
+      setMergeUnassigned(unassigned)
+      setMergeAdded(added)
       return
     }
     await doBuildRoutes(stops, trucks)
@@ -1479,6 +1623,7 @@ export function MainView() {
           rows={reviewRows}
           numTrucks={numTrucks}
           setNumTrucks={setNumTrucks}
+          hasExistingRoutes={!!result}
           onCancel={() => setReviewRows(null)}
           onBuildRoutes={(entries, trucks) => { handleSubmitStops(entries, trucks) }}
         />
@@ -1690,6 +1835,17 @@ export function MainView() {
         />
       )}
 
+      {/* Confirm reroute dialog */}
+      {showRerouteConfirm && (
+        <ConfirmRerouteDialog
+          onConfirm={() => {
+            setShowRerouteConfirm(false)
+            handleReroute()
+          }}
+          onCancel={() => setShowRerouteConfirm(false)}
+        />
+      )}
+
       {/* ── Body ── */}
       <div className="flex flex-1 overflow-hidden">
 
@@ -1896,23 +2052,49 @@ export function MainView() {
                           </button>
 
                           <button
-                            className="btn-ghost text-[11px] h-9 px-2.5 justify-center border border-red-500/25 text-red-400 hover:bg-red-500/10 hover:border-red-500/50"
-                            onClick={() => setShowClearConfirm(true)}
-                            title="מחק את הסידור של תאריך זה והתחל מחדש"
+                            className={`btn-ghost text-[11px] h-9 px-2.5 justify-center border ${
+                              isDestructiveLocked
+                                ? 'border-slate-700 text-slate-500 bg-slate-800/40 opacity-50 cursor-not-allowed'
+                                : 'border-red-500/25 text-red-400 hover:bg-red-500/10 hover:border-red-500/50'
+                            }`}
+                            disabled={isDestructiveLocked}
+                            onClick={() => { if (!isDestructiveLocked) setShowClearConfirm(true) }}
+                            title={isDestructiveLocked ? 'הסידור נעול — שחרר את המנעול כדי לאפס' : 'מחק את הסידור של תאריך זה והתחל מחדש'}
                           >
                             🗑️ איפוס
                           </button>
                         </div>
 
+                        {/* Lock destructive actions toggle */}
+                        <button
+                          className="w-full text-xs font-bold py-1.5 px-3 rounded-xl border transition-all flex items-center justify-center gap-1.5"
+                          onClick={toggleDestructiveLock}
+                          title="נעל או שחרר את האפשרות לאפס או לסדר קווים מחדש"
+                          style={isDestructiveLocked ? {
+                            background: 'linear-gradient(135deg,#f59e0b22,#f59e0b0d)',
+                            color: '#fbbf24',
+                            borderColor: '#f59e0b55',
+                          } : {
+                            background: 'rgba(30,41,59,0.5)',
+                            color: '#94a3b8',
+                            borderColor: '#334155',
+                          }}
+                        >
+                          {isDestructiveLocked ? '🔒 מנעול פעיל (איפוס וסידור מחדש נעולים) — לחץ לשחרור' : '🔓 נעל איפוס וסידור קווים מחדש'}
+                        </button>
+
                         {/* Re-route button */}
                         <button
-                          className="w-full text-sm font-bold py-2 rounded-xl border-2 transition-all"
-                          disabled={loading}
-                          onClick={handleReroute}
+                          className={`w-full text-sm font-bold py-2 rounded-xl border-2 transition-all ${
+                            (loading || isDestructiveLocked) ? 'opacity-50 cursor-not-allowed' : ''
+                          }`}
+                          disabled={loading || isDestructiveLocked}
+                          onClick={() => { if (!isDestructiveLocked && !loading) setShowRerouteConfirm(true) }}
+                          title={isDestructiveLocked ? 'הסידור נעול — שחרר את המנעול כדי לסדר מחדש' : 'סדר את הקווים מחדש אוטומטית'}
                           style={{
-                            background: loading ? '#1e2d45' : 'linear-gradient(135deg,#3b82f618,#3b82f608)',
-                            color: loading ? '#475569' : '#60a5fa',
-                            borderColor: loading ? '#1e2d45' : '#3b82f640',
+                            background: (loading || isDestructiveLocked) ? '#1e2d45' : 'linear-gradient(135deg,#3b82f618,#3b82f608)',
+                            color: (loading || isDestructiveLocked) ? '#64748b' : '#60a5fa',
+                            borderColor: (loading || isDestructiveLocked) ? '#334155' : '#3b82f640',
                           }}
                         >
                           {loading ? '⏳ מסדר...' : '🔄 סדר קווים מחדש'}
@@ -1938,6 +2120,44 @@ export function MainView() {
                     <button className="btn-primary w-full justify-center" onClick={handleExport} disabled={exporting}>
                       {exporting ? '⏳ מייצא...' : '📥 ייצוא Excel לנהגים'}
                     </button>
+
+                    {/* Newly added stops summary after merge */}
+                    {mergeAdded.length > 0 && (
+                      <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-3 text-xs">
+                        <div className="flex items-center justify-between gap-2 mb-1.5">
+                          <span className="font-bold text-emerald-400">🆕 נוספו {mergeAdded.length} נקודות חדשות</span>
+                          <button
+                            onClick={clearNewMergeBadges}
+                            className="text-[10px] px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 border border-emerald-500/30"
+                          >
+                            נקה סימונים
+                          </button>
+                        </div>
+                        <div className="space-y-1 max-h-40 overflow-y-auto">
+                          {mergeAdded.map((item, i) => (
+                            <button
+                              key={i}
+                              onClick={() => {
+                                setOpenRoute(item.routeId)
+                                setActiveRouteIds([item.routeId])
+                                if (viewMode === 'columns') {
+                                  document.getElementById(`col-route-${item.routeId}`)?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' })
+                                }
+                              }}
+                              className="w-full text-right flex items-center gap-2 py-1 px-1.5 rounded-lg hover:bg-emerald-500/15 transition-colors border-b border-white/5 last:border-0"
+                            >
+                              {item.cart_number && (
+                                <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 font-bold text-[10px] shrink-0">
+                                  #{item.cart_number}
+                                </span>
+                              )}
+                              <span className="text-slate-200 flex-1 truncate font-medium">{item.name}</span>
+                              <span className="text-emerald-400 text-[10px] font-bold shrink-0">← {item.routeName}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     {/* Merge warnings */}
                     {mergeWarnings.length > 0 && (
